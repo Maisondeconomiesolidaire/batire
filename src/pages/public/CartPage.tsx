@@ -44,6 +44,8 @@ export function CartPage() {
   const billing = useQuery(api.batireDons.myBillingAddress, isSignedIn ? {} : "skip");
   const billingMissing = billing !== undefined && !billing?.complete;
   const [loading, setLoading] = useState(false); const [error, setError] = useState(""); const [success, setSuccess] = useState("");
+  // Retour arrière depuis la page Stripe : le navigateur ressert la page figée en « chargement ». On la débloque.
+  useEffect(() => { const reset = (event: PageTransitionEvent) => { if (event.persisted) setLoading(false); }; window.addEventListener("pageshow", reset); return () => window.removeEventListener("pageshow", reset); }, []);
   const [promoInput, setPromoInput] = useState(savedPromo);
   const [promoCode, setPromoCode] = useState(savedPromo);
   const promo = useQuery(api.batire.checkPromoCode, promoCode ? { code: promoCode } : "skip");

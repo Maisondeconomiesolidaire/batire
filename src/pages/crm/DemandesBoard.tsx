@@ -159,7 +159,7 @@ export function Demandes() {
         )}
       </div>
     </>}
-    {current && <OrderDetail key={current._id} order={current} canUpdate={canUpdate} onClose={() => setOpenId(null)} />}
+    {current && <OrderDetail key={current._id} order={current} siblings={current.purchaseReference ? orders.filter(order => order.purchaseReference === current.purchaseReference && order._id !== current._id) : []} canUpdate={canUpdate} onClose={() => setOpenId(null)} />}
   </div>;
 }
 
@@ -211,7 +211,7 @@ const DETAIL_TABS: { key: DetailTab; label: string }[] = [
 
 const dateTime = (at: number) => new Date(at).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
-function OrderDetail({ order, canUpdate, onClose }: { order: Order; canUpdate: boolean; onClose: () => void }) {
+function OrderDetail({ order, siblings, canUpdate, onClose }: { order: Order; siblings: Order[]; canUpdate: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<DetailTab>("demande");
   useEffect(() => { const element = dialog.current; element?.showModal(); return () => { if (element?.open) element.close(); }; }, []);
@@ -239,7 +239,7 @@ function OrderDetail({ order, canUpdate, onClose }: { order: Order; canUpdate: b
       <div className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--card)] px-6 pt-3 sm:px-7"><UnderlineTabs className="border-b-0" value={tab} onChange={setTab} items={DETAIL_TABS} /></div>
       <div className="px-6 pb-6 pt-6 sm:px-7">
         {tab === "demande" ? <DemandeTab order={order} canUpdate={canUpdate} />
-          : tab === "gestion" ? <GestionTab order={order} canUpdate={canUpdate} />
+          : tab === "gestion" ? <GestionTab order={order} siblings={siblings} canUpdate={canUpdate} />
           : tab === "devis" ? <DevisTab key={order._id} order={order} canUpdate={canUpdate} />
           : tab === "facturation" ? <BillingTab key={order._id} order={order} canUpdate={canUpdate} />
           : tab === "promo" ? <PromoTab key={order._id} order={order} canUpdate={canUpdate} />
@@ -622,7 +622,21 @@ function ProcessChecklist({ steps, onStep, below }: { steps: ProcessStep[]; onSt
   </div>;
 }
 
-function GestionTab({ order, canUpdate }: { order: Order; canUpdate: boolean }) {
+/** Case « toute la commande » : même panier, même lieu de retrait. */
+function WholePurchaseToggle({ others, reference, checked, onChange }: { others: Order[]; reference?: string; checked: boolean; onChange: (value: boolean) => void }) {
+  if (!others.length) return null;
+  return <label className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--muted)] p-3 text-sm">
+    <input type="checkbox" className="mt-0.5" checked={checked} onChange={event => onChange(event.target.checked)} />
+    <span><strong className="block">Toute la commande #{reference} ({others.length + 1} articles)</strong>
+      <span className="text-xs text-[var(--muted-foreground)]">{others.map(other => other.materialTitle).join(" · ")}</span></span>
+  </label>;
+}
+
+function GestionTab({ order, siblings, canUpdate }: { order: Order; siblings: Order[]; canUpdate: boolean }) {
+  // Même commande (un seul panier) : les étapes s'appliquent par défaut à tous ses articles encore en cours au même lieu.
+  const others = siblings.filter(other => !isClosed(other) && other.pickupLocation === order.pickupLocation);
+  const [whole, setWhole] = useState(true);
+  const wholePurchase = whole && others.length > 0;
   const update = useMutation(api.batire.updatePickup);
   const confirmPayment = useMutation(api.batire.confirmOfflinePayment);
   const requestTransfer = useMutation(api.batire.requestPickupTransfer);
@@ -658,14 +672,14 @@ function GestionTab({ order, canUpdate }: { order: Order; canUpdate: boolean }) 
   }
   async function notify() {
     try { localStorage.setItem(hoursKey(order.pickupLocation), hours.trim()); } catch { /* préférence locale facultative */ }
-    if (await run(() => update({ orderId: order._id, step: "notify", pickupHours: hours.trim() }))) setConfirmNotify(false);
+    if (await run(() => update({ orderId: order._id, step: "notify", pickupHours: hours.trim(), wholePurchase }))) setConfirmNotify(false);
   }
   async function submitStep(event: FormEvent) {
     event.preventDefault();
     const ok = stepOpen === "requested" ? await run(() => requestTransfer({ orderId: order._id, dueDate }))
-      : stepOpen === "ready" ? await run(() => update({ orderId: order._id, step: "ready", availableFrom }))
-        : stepOpen === "paid" ? await run(() => confirmPayment({ orderId: order._id }))
-        : stepOpen === "collected" ? await run(() => update({ orderId: order._id, step: "collect" }))
+      : stepOpen === "ready" ? await run(() => update({ orderId: order._id, step: "ready", availableFrom, wholePurchase }))
+        : stepOpen === "paid" ? await run(() => confirmPayment({ orderId: order._id, wholePurchase }))
+        : stepOpen === "collected" ? await run(() => update({ orderId: order._id, step: "collect", wholePurchase }))
           : false;
     if (ok) setStepOpen(null);
   }
@@ -745,7 +759,8 @@ function GestionTab({ order, canUpdate }: { order: Order; canUpdate: boolean }) 
           <label className="block font-semibold">Disponible à partir du<input type="date" required autoFocus value={availableFrom} onChange={event => setAvailableFrom(event.target.value)} className="mt-1 block w-full rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5" /></label>
         </>}
         {stepOpen === "collected" && <p>Confirmez que le client a bien retiré <strong>{order.quantity} {order.unit} · {order.materialTitle}</strong> à {pickupName(order)}. La demande passe dans « Gagnées ».</p>}
-        {stepOpen === "paid" && <p>Confirmez avoir reçu le paiement de <strong>{euros(order.amountCents)}</strong> ({order.paymentMethod === "cash" ? "espèces" : "virement"}).</p>}
+        {stepOpen === "paid" && <p>Confirmez avoir reçu le paiement de <strong>{euros(order.amountCents + (wholePurchase ? others.filter(other => !isPaid(other)).reduce((sum, other) => sum + other.amountCents, 0) : 0))}</strong> ({order.paymentMethod === "cash" ? "espèces" : "virement"}){wholePurchase ? " pour toute la commande. Une seule facture est émise" : ""}.</p>}
+        {stepOpen !== "requested" && <WholePurchaseToggle others={others} reference={order.purchaseReference} checked={whole} onChange={setWhole} />}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" disabled={busy} onClick={() => setStepOpen(null)}>Annuler</Button>
@@ -764,9 +779,10 @@ function GestionTab({ order, canUpdate }: { order: Order; canUpdate: boolean }) 
         <div className="flex items-start justify-between gap-3"><h3 id="notify-title" className="text-lg font-bold">Notifier le client</h3><button type="button" disabled={busy} onClick={() => setConfirmNotify(false)} aria-label="Fermer" className="rounded-lg p-1 hover:bg-[var(--accent)]"><X className="h-4 w-4" /></button></div>
         <p className="mt-3 flex items-start gap-2 text-sm text-[var(--muted-foreground)]"><Mail className="mt-0.5 h-4 w-4 shrink-0" /><span>Email envoyé à <strong className="text-[var(--foreground)]">{order.customer.email}</strong>{order.customerNotifiedAt ? ` · déjà notifié le ${dateTime(order.customerNotifiedAt)}` : ""}</span></p>
         <label className="mt-4 block text-sm font-medium">Horaires d’ouverture de {pickupName(order)}<textarea rows={2} maxLength={500} value={hours} disabled={busy} onChange={event => setHours(event.target.value)} placeholder="Ex. du mardi au samedi, de 14h00 à 17h00" className="mt-1 block w-full rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5" /></label>
+        <div className="mt-3"><WholePurchaseToggle others={others} reference={order.purchaseReference} checked={whole} onChange={setWhole} /></div>
         <p className="mt-4 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted-foreground)]">Texte envoyé</p>
         <div className="mt-1.5 max-h-72 overflow-y-auto whitespace-pre-wrap rounded-xl border border-[var(--border)] bg-[var(--muted)] px-3 py-2.5 text-sm">
-          {`Votre retrait ${orderNumber(order)} est disponible à partir du ${longDate(order.availableFrom)}.\n\n${order.quantity} ${order.unit} · ${order.materialTitle}\n\n${pickupName(order)}${location ? `\n${location.address}` : ""}\nHoraires d’ouverture : ${hours.trim() || "à renseigner"}\nPrésentez la référence ${orderNumber(order)} à l’équipe.`}
+          {`Votre retrait ${wholePurchase ? order.purchaseReference : orderNumber(order)} est disponible à partir du ${longDate(order.availableFrom)}.\n\n${wholePurchase ? [order, ...others.filter(other => other.readyAt)].map(row => `${row.quantity} ${row.unit} · ${row.materialTitle}`).join("\n") : `${order.quantity} ${order.unit} · ${order.materialTitle}`}\n\n${pickupName(order)}${location ? `\n${location.address}` : ""}\nHoraires d’ouverture : ${hours.trim() || "à renseigner"}\nPrésentez la référence ${orderNumber(order)} à l’équipe.`}
         </div>
         {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
         <div className="mt-5 flex justify-end gap-2"><Button variant="ghost" disabled={busy} onClick={() => setConfirmNotify(false)}>Annuler</Button><Button disabled={busy || !hours.trim()} onClick={() => void notify()}><Send className="h-4 w-4" />{busy ? "Envoi…" : "Envoyer"}</Button></div>
